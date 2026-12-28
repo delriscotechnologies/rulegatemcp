@@ -168,6 +168,18 @@ block
 
 YARA rules that you add block from score 75 up. Rules without a score count as 75.
 
+## How it was built
+
+1. **Collect.** Public attack tests, everyday commands, SigmaHQ and signature-base.
+2. **Replay.** Each command was turned into events and checked against every rule, without running it.
+3. **Select.** The rules that caught the most attacks and touched the fewest everyday commands stayed.
+4. **Fill the gaps.** SigmaHQ caught few of the Linux tests, so 19 own rules were written for them.
+5. **Verify.** The engine was compared with pySigma, and the gate was run with Claude Code and two official MCP servers.
+
+This is what happens to the 1,745 Atomic Red Team tests:
+
+<p align="center"><img src="assets/rulegatemcp-sankey.svg" alt="Sankey diagram: of 1,745 Atomic Red Team tests, own rules block 131, SigmaHQ and YARA block 586, and 1,028 pass" width="820"></p>
+
 ## Measured
 
 Commands and files were evaluated, not executed.
