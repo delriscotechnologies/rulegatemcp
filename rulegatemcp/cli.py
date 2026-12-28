@@ -5,6 +5,7 @@ import re
 import sys
 from pathlib import Path
 
+from . import __version__
 from .events import CATEGORIES, PRODUCT, from_call
 from .gate import Gate, Log, Pins, Policy, hook, read_hook, run
 from .sigma import LEVELS, load_rules
@@ -21,8 +22,10 @@ def server_name(value: str) -> str:
     return value
 
 
-def parse() -> tuple[argparse.ArgumentParser, argparse.Namespace, list[str]]:
+def parse(argv: list[str] | None = None) -> tuple[argparse.ArgumentParser, argparse.Namespace, list[str]]:
+    raw = sys.argv[1:] if argv is None else list(argv)
     parser = argparse.ArgumentParser(prog="rulegatemcp", description="Sigma and YARA rules as a gate for AI agents.")
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     commands = parser.add_subparsers(dest="action", required=True)
     policy = argparse.ArgumentParser(add_help=False)
     policy.add_argument("--audit", action="store_true", help="log what would be blocked, and block nothing")
@@ -42,8 +45,8 @@ def parse() -> tuple[argparse.ArgumentParser, argparse.Namespace, list[str]]:
     approve = commands.add_parser("approve", help="review the changed tools of a server, or accept some by name")
     approve.add_argument("name", type=server_name)
     approve.add_argument("tool", nargs="*")
-    cut = sys.argv.index("--") if sys.argv[1:2] == ["run"] and "--" in sys.argv else len(sys.argv)
-    return parser, parser.parse_args(sys.argv[1:cut]), sys.argv[cut + 1:]
+    cut = raw.index("--") if "run" in raw and "--" in raw and raw.index("run") < raw.index("--") else len(raw)
+    return parser, parser.parse_args(raw[:cut]), raw[cut + 1:]
 
 
 def approve(name: str, chosen: list[str]) -> int:
@@ -63,8 +66,8 @@ def approve(name: str, chosen: list[str]) -> int:
     return 0
 
 
-def main() -> int:
-    parser, args, command = parse()
+def main(argv: list[str] | None = None) -> int:
+    parser, args, command = parse(argv)
     if args.action == "approve":
         return approve(args.name, args.tool)
     missing = [str(path) for path in args.rules + args.yara if not path.exists()]

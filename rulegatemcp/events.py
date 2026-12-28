@@ -1,6 +1,10 @@
 """Turns MCP messages into the events Sigma rules already describe."""
 from __future__ import annotations
 
+import base64
+import ntpath
+import os
+import posixpath
 import re
 import shlex
 import sys
@@ -39,13 +43,53 @@ def strings(node: Any, key: str = "") -> Iterator[tuple[str, str]]:
 
 
 def _name(word: str) -> str:
-    return re.split(r"[\\/]", word)[-1].lower().removesuffix(".exe")
+    return re.split(r"[\\/]", word.strip("\"'"))[-1].lower().removesuffix(".exe")
+
+
+def _filepath(raw: str, product: str) -> str:
+    clean = raw.strip().strip("\"'")
+    if not clean or "://" in clean:
+        return clean
+    if product == PRODUCT:
+        return os.path.abspath(os.path.expanduser(clean))
+    if product == "windows":
+        norm = clean.replace("/", "\\")
+        if norm == "~" or norm.startswith("~\\"):
+            norm = "C:\\Users\\user" + norm[1:]
+        return ntpath.normpath(norm if ntpath.isabs(norm) or re.match(r"^[a-zA-Z]:", norm) else ntpath.join("C:\\work", norm))
+    norm = clean.replace("\\", "/")
+    if norm == "~" or norm.startswith("~/"):
+        norm = "/home/user" + norm[1:]
+    return posixpath.normpath(norm if posixpath.isabs(norm) else posixpath.join("/work", norm))
+
+
+def _ps_encoded(argv: list[str]) -> str:
+    if not argv or _name(argv[0]) not in ("powershell", "pwsh"):
+        return ""
+    for i, token in enumerate(argv[1:-1], 1):
+        if token[:1] not in ("-", "/"):
+            continue
+        flag = token[1:].lower()
+        if flag in ("c", "command", "f", "file"):
+            break
+        if flag == "ec" or (flag and "encodedcommand".startswith(flag)):
+            raw = re.sub(r"\s+", "", argv[i + 1].strip("\"'"))
+            if not raw or len(raw) % 4 == 1 or not re.fullmatch(r"[A-Za-z0-9+/]+=*", raw):
+                return ""
+            try:
+                data = base64.b64decode(raw + "=" * (-len(raw) % 4), validate=True)
+                text = data.decode("utf-16le") if len(data) % 2 == 0 else ""
+                return text if text.strip() and "\x00" not in text else ""
+            except (ValueError, UnicodeDecodeError):
+                return ""
+    return ""
 
 
 def _process(argv: list[str], product: str, parent: str = "") -> Event:
-    word = argv[0]
+    word = argv[0].strip("\"'")
     if product == "windows":
-        image = word if "\\" in word else f"C:\\Windows\\System32\\{word.removesuffix('.exe')}.exe"
+        stem = word[:-4] if word.lower().endswith(".exe") else word
+        image = word if "\\" in word else f"C:\\Windows\\System32\\{stem}.exe"
     else:
         image = word if "/" in word else f"/usr/bin/{word}"
     event = {"Image": image, "CommandLine": " ".join(argv)}
@@ -139,17 +183,27 @@ def commands(text: str, product: str, depth: int = 0) -> Iterator[Event]:
 def _expand(argv: list[str], parent: str, product: str, depth: int) -> Iterator[Event]:
     for i, token in enumerate(argv[:-1]):
         if token.startswith(">"):
-            yield {"TargetFilename": argv[i + 1], "Image": parent}
+            if target := _filepath(argv[i + 1], product):
+                yield {"TargetFilename": target, "Image": parent}
     argv = argv[:next((i for i, token in enumerate(argv) if token[0:1] in ("<", ">")), len(argv))]
     if not argv:
         return
     yield _process(argv, product, parent)
     name = _name(argv[0])
     if name in SHELLS:
-        for i, token in enumerate(argv[1:-1], 1):
-            if re.fullmatch(r"-\w*c|/c|/k|-command", token, re.I):
-                yield from commands(" ".join(argv[i + 1:]).strip("\"'"), product, depth + 1)
-                break
+        decoded = _ps_encoded(argv)
+        if decoded:
+            yield from commands(decoded, product, depth + 1)
+        else:
+            for i, token in enumerate(argv[1:-1], 1):
+                flag = token[1:].lower()
+                if name in ("powershell", "pwsh") and token[:1] in ("-", "/") and (
+                    flag == "ec" or (flag and "encodedcommand".startswith(flag))
+                ):
+                    continue
+                if re.fullmatch(r"-\w*c|/c|/k|-command", token, re.I):
+                    yield from commands(" ".join(argv[i + 1:]).strip("\"'"), product, depth + 1)
+                    break
     elif name in WRAPPERS:
         rest = 1
         while rest < len(argv) and re.match(r"-|\w+=|\d", argv[rest]):
@@ -161,7 +215,13 @@ def _expand(argv: list[str], parent: str, product: str, depth: int) -> Iterator[
 def from_call(server: str, tool: str, arguments: Any, product: str = PRODUCT) -> Iterator[tuple[str, Event]]:
     leaves = list(strings(arguments))
     base = {"server": server, "tool": tool}
-    yield "tool_call", {**base, "arguments": [value for _, value in leaves]}
+    args = [value for _, value in leaves]
+    for key, value in leaves:
+        if PATH_KEY.search(key):
+            norm = _filepath(value, product)
+            if norm and norm not in args:
+                args.append(norm)
+    yield "tool_call", {**base, "arguments": args}
     argv = arguments.get("args") if isinstance(arguments, dict) else None
     named = any(COMMAND_KEY.match(key) for key, _ in leaves)
     for key, value in leaves:
@@ -177,9 +237,12 @@ def from_call(server: str, tool: str, arguments: Any, product: str = PRODUCT) ->
                 if product != "windows":
                     yield from _auditd(event)
                 elif "CommandLine" in event:
-                    yield from _registry(re.findall(r""""[^"]*"|'[^']*'|\S+""", event["CommandLine"]) or [""])
+                    words = re.findall(r""""[^"]*"|'[^']*'|\S+""", event["CommandLine"]) or [""]
+                    yield from _registry(words)
+                    if decoded := _ps_encoded(words):
+                        yield "ps_script", {"ScriptBlockText": decoded}
         elif is_path and not READ_TOOL.match(tool):
-            yield "file_event", {**base, "TargetFilename": value}
+            yield "file_event", {**base, "TargetFilename": _filepath(value, product)}
     for url in {url for _, value in leaves for url in URL.findall(value)}:
         host = urlsplit(url).hostname if "[" not in url else ""
         yield "proxy", {**base, "c-uri": url, "cs-host": host or ""}
@@ -188,12 +251,14 @@ def from_call(server: str, tool: str, arguments: Any, product: str = PRODUCT) ->
 def from_hook(tool: str, arguments: dict[str, Any], product: str = PRODUCT) -> Iterator[tuple[str, Event]]:
     """Reads a Claude Code tool call. File contents go to YARA only, so writing about an attack is not an attack."""
     if tool.startswith("mcp__"):
-        yield from from_call(*tool.split("__", 2)[1:], arguments, product)
+        _, server, *rest = tool.split("__", 2)
+        yield from from_call(server, rest[0] if rest else tool, arguments, product)
         return
-    target = {key: arguments[key] for key in ("command", "file_path", "notebook_path", "url") if key in arguments}
+    target = {key: arguments[key] for key in ("command", "script", "file_path", "path", "notebook_path", "url")
+              if key in arguments}
     for syntax in (product, "linux") if product == "windows" and tool != "PowerShell" else (product,):
         yield from from_call("claude-code", tool, target, syntax)
-    contents = [str(arguments[key]) for key in ("content", "new_string", "new_source") if key in arguments]
+    contents = [value for key, value in strings(arguments) if key in ("content", "new_string", "new_source")]
     yield "content", {"arguments": contents}
 
 

@@ -19,11 +19,18 @@ from .events import from_call, from_definition, from_hook, from_result
 from .sigma import LEVELS, Event, Rule
 from .yara import Yara
 
-SECRET = re.compile(r"(AKIA|ASIA|gh[pousr]_|github_pat_|sk-|xox[abprs]-|eyJ)[\w\-.]{8,}")
+SECRET = re.compile(
+    r"(AKIA|ASIA|gh[pousr]_|github_pat_|sk-|xox[abprs]-|eyJ|AIza|glpat-)[\w\-.]{8,}"
+    r"|(-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----)(?:[^\"']*?-----END [A-Z0-9 ]*PRIVATE KEY-----|(?:\\r|\\n|[\sA-Za-z0-9+/=]){16,})"
+)
 QUIET = LEVELS[:2]
 MAX_LOGGED = 500
 MAX_LOG_BYTES = 20_000_000
 REFUSAL = "Blocked by rulegatemcp: {}. Tell the user; do not look for a way around it."
+
+
+def _req_key(msg_id: Any) -> tuple[str, Any] | None:
+    return (type(msg_id).__name__, msg_id) if isinstance(msg_id, (str, int, float)) and not isinstance(msg_id, bool) else None
 
 
 class Policy:
@@ -79,7 +86,9 @@ class Pins:
 
     def save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.write_text(json.dumps({"tools": self.tools, "pending": self.pending}, indent=2), "utf-8")
+        tmp = self.path.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"tools": self.tools, "pending": self.pending}, indent=2), "utf-8")
+        tmp.replace(self.path)
 
 
 class Log:
@@ -101,8 +110,9 @@ class Log:
 class Gate:
     def __init__(self, server: str, policy: Policy, pins: Pins, log: Log, audit: bool) -> None:
         self.server, self.policy, self.pins, self.log, self.audit = server, policy, pins, log, audit
-        self.pending: dict[str, str] = {}
+        self.pending: dict[tuple[str, Any], str] = {}
         self.denied: dict[str, str] = {}
+        self.lock = threading.RLock()
 
     def judge(self, kind: str, tool: str, events: Iterable[tuple[str, Event]], request: Any = None) -> str:
         """Returns the reason to block, or an empty string."""
@@ -117,7 +127,8 @@ class Gate:
             action = ("would_block" if self.audit else "block") if blocked else "alert" if serious else "allow"
             rules = [{"id": r.id, "title": r.title, "author": r.author, "level": r.level, "tags": list(r.tags),
                       "blocks": self.policy.blocks(r),
-                      "evidence": SECRET.sub(r"\1[redacted]", json.dumps(e))[:MAX_LOGGED]} for r, e in hits]
+                      "evidence": SECRET.sub(lambda m: f"{m[1] or m[2]}[redacted]", json.dumps(e))[:MAX_LOGGED]}
+                     for r, e in hits]
             self.log.write(action, tool, event=kind, request=request, error=failure,
                            ms=round((time.perf_counter() - start) * 1000, 1), rules=rules)
         if not blocked or self.audit:
@@ -131,35 +142,67 @@ class Gate:
             return message, None
         params = message.get("params") if isinstance(message.get("params"), dict) else {}
         tool = str(params.get("name"))
-        events = from_call(self.server, tool, params.get("arguments"))
-        reason = self.denied.get(tool) or self.judge("tool_call", tool, events, message.get("id"))
+        with self.lock:
+            reason = self.denied.get(tool)
+            pending_def = None if reason else self.pins.pending.get(tool)
+        if pending_def is not None:
+            reason = self.judge("tool_definition", tool, from_definition(self.server, pending_def, True),
+                                message.get("id"))
+            if reason:
+                with self.lock:
+                    self.denied[tool] = reason
+        if not reason:
+            events = from_call(self.server, tool, params.get("arguments"))
+            reason = self.judge("tool_call", tool, events, message.get("id"))
         if reason:
             return None, {"jsonrpc": "2.0", "id": message.get("id"), "result": refusal(reason)}
-        self.pending[str(message.get("id"))] = tool
+        key = _req_key(message.get("id"))
+        if key is not None:
+            with self.lock:
+                self.pending[key] = tool
         return message, None
 
     def incoming(self, message: Any) -> Any:
         """Takes a server message; returns what the client may see."""
-        if not isinstance(message, dict) or not ("result" in message or "error" in message):
+        if not isinstance(message, dict):
             return message
-        tool, result = self.pending.pop(str(message.get("id")), ""), message.get("result")
+        if "method" in message and not ("result" in message or "error" in message):
+            method = str(message.get("method"))
+            reason = self.judge("tool_result", method, from_result(self.server, method, message.get("params")),
+                                message.get("id"))
+            if not reason:
+                return message
+            return {"jsonrpc": "2.0", "id": message.get("id"),
+                    "error": {"code": -32000, "message": REFUSAL.format(reason)}} if "id" in message else None
+        if not ("result" in message or "error" in message):
+            return message
+        key = _req_key(message.get("id"))
+        with self.lock:
+            tool = self.pending.pop(key, "") if key is not None else ""
+        result = message.get("result")
         if not tool and isinstance(result, dict) and isinstance(result.get("tools"), list):
-            self.pins.load()
-            result["tools"] = [tool for tool in result["tools"] if isinstance(tool, dict) and self.admit(tool)]
-            self.pins.save()
+            with self.lock:
+                self.pins.load()
+                result["tools"] = [t for t in result["tools"] if isinstance(t, dict) and self.admit(t)]
+                self.pins.save()
             return message
         events = from_result(self.server, tool, [result, message.get("error")])
         reason = self.judge("tool_result", tool, events, message.get("id"))
-        return {"jsonrpc": "2.0", "id": message.get("id"), "result": refusal(reason)} if reason else message
+        if not reason:
+            return message
+        if tool:
+            return {"jsonrpc": "2.0", "id": message.get("id"), "result": refusal(reason)}
+        return {"jsonrpc": "2.0", "id": message.get("id"), "error": {"code": -32000, "message": REFUSAL.format(reason)}}
 
     def admit(self, tool: dict[str, Any]) -> bool:
         name = str(tool.get("name"))
-        reason = self.judge("tool_definition", name, from_definition(self.server, tool, self.pins.changed(tool)))
-        if reason:
-            self.denied[name] = reason
-        else:
-            self.denied.pop(name, None)
-        return not reason
+        with self.lock:
+            reason = self.judge("tool_definition", name, from_definition(self.server, tool, self.pins.changed(tool)))
+            if reason:
+                self.denied[name] = reason
+            else:
+                self.denied.pop(name, None)
+            return not reason
 
 
 def refusal(reason: str) -> dict[str, Any]:
@@ -168,8 +211,9 @@ def refusal(reason: str) -> dict[str, Any]:
 
 def read_hook() -> dict[str, Any]:
     call = json.loads(sys.stdin.buffer.read())
-    return {"event": str(call["hook_event_name"]), "tool": str(call["tool_name"]), "input": dict(call["tool_input"]),
-            "session": str(call.get("session_id") or ""), "request": call.get("tool_use_id")}
+    return {"event": str(call.get("hook_event_name") or "PreToolUse"), "tool": str(call["tool_name"]),
+            "input": dict(call["tool_input"]), "session": str(call.get("session_id") or ""),
+            "request": call.get("tool_use_id")}
 
 
 def hook(gate: Gate, call: dict[str, Any]) -> int:
