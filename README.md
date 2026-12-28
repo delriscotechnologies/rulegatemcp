@@ -39,7 +39,7 @@ py -3 -m venv .venv
 
 ### Claude Code
 
-Requires version 2.1.295 or later. Add this to `~/.claude/settings.json`, with the full path to rulegatemcp. On Windows, write it as `C:\\path\\to\\rulegatemcp\\.venv\\Scripts\\rulegatemcp.exe`.
+Requires version 2.1.332 or later. Add this to `~/.claude/settings.json`, with the full path to rulegatemcp. On Windows, write it as `C:\\path\\to\\rulegatemcp\\.venv\\Scripts\\rulegatemcp.exe`.
 
 ```json
 {
@@ -57,12 +57,28 @@ Requires version 2.1.295 or later. Add this to `~/.claude/settings.json`, with t
           }
         ]
       }
+    ],
+    "PreSkillShellCommand": [
+      {
+        "matcher": "Bash|PowerShell",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/path/to/rulegatemcp/.venv/bin/rulegatemcp",
+            "args": ["hook"],
+            "timeout": 30,
+            "onFailure": "block"
+          }
+        ]
+      }
     ]
   }
 }
 ```
 
-`onFailure` matters: without it, Claude Code runs the command when the hook fails to start.
+Both events are needed: commands that a skill runs while it loads do not fire `PreToolUse`. `onFailure` matters too: without it, Claude Code runs the command when the hook fails to start.
+
+To try it without blocking anything, use `"args": ["hook", "--audit"]` and look for `would_block` in the log.
 
 ### Any MCP client
 
@@ -88,7 +104,7 @@ Put it in front of a server. Everything after `--` is the original command:
 2. Checks written paths, registry changes, URLs, secrets and credential files.
 3. Scans file contents with YARA.
 4. Stops the agent from editing its own settings or those of rulegatemcp.
-5. Writes every decision to `~/.rulegatemcp/events.jsonl`, with the rule, its author and its ATT&CK tags.
+5. Writes every decision to `~/.rulegatemcp/events.jsonl`, with the session, the time it took, the rule, its author and its ATT&CK tags.
 
 In front of an MCP server it also pins each tool definition, hides tools that change later or carry hidden instructions, and scans results before the agent reads them.
 
@@ -114,6 +130,14 @@ Every included rule blocks. Most were picked because they catch Atomic Red Team 
 
 Add the full collections, or your own rules, with `--rules` and `--yara`.
 
+| Sigma support | |
+| --- | --- |
+| Modifiers | `contains`, `startswith`, `endswith`, `all`, `re` with `i`, `m`, `s`, `cased`, `exists`, `windash`, `wide`, `utf16le`, `base64`, `base64offset` |
+| Conditions | `and`, `or`, `not`, parentheses, `1 of`, `all of`, `them` |
+| Not supported | Other modifiers, such as `cidr` and `fieldref`, and correlation rules |
+
+A rule that cannot be loaded is skipped and named when rulegatemcp starts. With `--strict` it refuses to start.
+
 ## Usage
 
 Try a command without running it:
@@ -133,7 +157,11 @@ block
 | `hook` | Answers a Claude Code hook |
 | `run NAME -- COMMAND` | Wraps an MCP server |
 | `check TEXT` | Shows the rules a shell command would hit; exits 1 if blocked |
-| `approve NAME` | Accepts the changed tools of a server, after you review them |
+| `rules` | Lists the active rules and whether each one blocks |
+| `approve NAME` | Shows what changed in the tools of a server |
+| `approve NAME TOOL` | Accepts the change of one tool |
+| `--audit` | Logs what would be blocked, and blocks nothing |
+| `--strict` | Refuses to start if a rule cannot be loaded |
 | `--rules PATH`, `--yara PATH` | Adds a rule file or folder; repeatable |
 | `--exclude ID` | Ignores a Sigma ID or a YARA name; repeatable |
 | `--block-at LEVEL` | Lowest level that blocks among the rules you add; default `high` |
@@ -164,6 +192,7 @@ The Sigma engine gave the same answer as the official pySigma SQLite backend on 
 
 | Limit | Detail |
 | --- | --- |
+| Inferred, not observed | It reads the command and works out what it would start. It does not see what the system really runs. |
 | Not a sandbox | Most attacks above were not blocked. Keep least privilege and isolation. |
 | Setup work | Writing to `.bashrc`, `authorized_keys`, `/etc/systemd/system` or Git hooks is blocked, even when you asked for it. |
 | First use is trusted | Pinning detects changes, not a server that was malicious from day one. |

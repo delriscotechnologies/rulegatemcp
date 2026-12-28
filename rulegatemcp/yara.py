@@ -17,7 +17,7 @@ DEFAULT_SCORE, HIGH_SCORE = 75, 75
 
 class Yara:
     def __init__(self, builtin: Path, paths: list[Path], exclude: set[str]) -> None:
-        compiler, self.skipped, self.exclude = yara_x.Compiler(relaxed_re_syntax=True), 0, exclude
+        compiler, self.skipped, self.exclude = yara_x.Compiler(relaxed_re_syntax=True), [], exclude
         for name in GLOBALS:
             compiler.define_global(name, "")
         self.always = set(re.findall(r"^rule (\w+)", (builtin / "signature_base.yar").read_text("utf-8"), re.M))
@@ -26,8 +26,8 @@ class Yara:
             for path in sorted(f for p in roots for f in (p.rglob("*.yar*") if p.is_dir() else [p])):
                 try:
                     compiler.add_source(path.read_text(encoding="utf-8", errors="replace"))
-                except yara_x.CompileError:
-                    self.skipped += 1
+                except yara_x.CompileError as error:
+                    self.skipped.append(f"{path.name}: {str(error).splitlines()[0]}")
         self.rules = compiler.build()
         self.count = sum(1 for _ in self.rules)
 

@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import base64
+import json
 import re
+import uuid
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
 from pathlib import Path
@@ -57,7 +59,7 @@ def _encode(text: str, mods: set[str]) -> list[str]:
 
 def _compile_value(value: Any, mods: set[str]) -> Callable[[list[str]], bool]:
     if value is None:
-        return lambda found: not any(found)
+        return lambda found: not found
     flags = 0 if "cased" in mods else re.I
     if "re" in mods:
         flags = sum(flag for name, flag in (("i", re.I), ("m", re.M), ("s", re.S)) if name in mods)
@@ -143,6 +145,11 @@ def _category(source: dict[str, str]) -> str:
     return source.get("category") or source.get("service") or ("process_creation" if source.get("product") else "")
 
 
+def _identity(doc: dict[str, Any]) -> str:
+    """The id of a rule. A rule without one gets an id that depends only on its content."""
+    return str(doc.get("id") or uuid.uuid5(uuid.NAMESPACE_URL, json.dumps(doc, sort_keys=True, default=str)))
+
+
 def compile_rule(doc: dict[str, Any]) -> Rule:
     detection = dict(doc["detection"])
     conditions = detection.pop("condition")
@@ -151,7 +158,7 @@ def compile_rule(doc: dict[str, Any]) -> Rule:
     level = doc.get("level", "medium")
     if level not in LEVELS:
         raise ValueError(f"unknown level: {level}")
-    return Rule(str(doc.get("id", "")), doc["title"], level, tuple(doc.get("tags") or ()),
+    return Rule(_identity(doc), doc["title"], level, tuple(doc.get("tags") or ()),
                 _category(doc["logsource"]), lambda event: any(test(event) for test in tests), str(doc.get("author", "")))
 
 
@@ -161,13 +168,20 @@ def load_rules(paths: list[Path], products: set[str], categories: set[str],
     loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
     for path in sorted(f for p in paths for f in (p.rglob("*.yml") if p.is_dir() else [p])):
         try:
-            for doc in yaml.load_all(path.read_text(encoding="utf-8"), loader):
-                source = doc.get("logsource") if isinstance(doc, dict) else None
-                if (not source or "detection" not in doc or _category(source) not in categories
-                        or source.get("product", "") not in products or doc.get("id") in seen):
+            docs = list(yaml.load_all(path.read_text(encoding="utf-8"), loader))
+        except (yaml.YAMLError, UnicodeDecodeError) as error:
+            skipped.append(f"{path.name}: {' '.join(str(error).split())}")
+            continue
+        for doc in docs:
+            if not isinstance(doc, dict) or "detection" not in doc:
+                continue
+            try:
+                source = doc["logsource"]
+                if (_category(source) not in categories or source.get("product", "") not in products
+                        or _identity(doc) in seen):
                     continue
                 rules.append(compile_rule(doc))
-                seen.add(doc.get("id"))
-        except (yaml.YAMLError, ValueError, KeyError, IndexError, TypeError, AttributeError, re.error) as error:
-            skipped.append(f"{path.name}: {error}")
+                seen.add(rules[-1].id)
+            except (ValueError, KeyError, IndexError, TypeError, AttributeError, re.error) as error:
+                skipped.append(f"{path.name}: {doc.get('title')}: {error!r}")
     return rules, skipped

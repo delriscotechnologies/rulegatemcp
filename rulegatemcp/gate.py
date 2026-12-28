@@ -1,17 +1,20 @@
 """Sits between an MCP client and a stdio server and enforces the rules."""
 from __future__ import annotations
 
-import hashlib
+import difflib
 import json
 import re
 import shutil
 import subprocess
 import sys
 import threading
+import time
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
+from . import __version__
 from .events import from_call, from_definition, from_hook, from_result
 from .sigma import LEVELS, Event, Rule
 from .yara import Yara
@@ -19,6 +22,7 @@ from .yara import Yara
 SECRET = re.compile(r"(AKIA|ASIA|gh[pousr]_|github_pat_|sk-|xox[abprs]-|eyJ)[\w\-.]{8,}")
 QUIET = LEVELS[:2]
 MAX_LOGGED = 500
+MAX_LOG_BYTES = 20_000_000
 REFUSAL = "Blocked by rulegatemcp: {}. Tell the user; do not look for a way around it."
 
 
@@ -53,60 +57,73 @@ class Pins:
         self.load()
 
     def load(self) -> None:
-        empty: dict[str, dict[str, str]] = {"approved": {}, "pending": {}}
-        self.data = json.loads(self.path.read_text("utf-8")) if self.path.exists() else empty
+        saved = json.loads(self.path.read_text("utf-8")) if self.path.exists() else {}
+        self.tools: dict[str, Any] = saved.get("tools", {})
+        self.pending: dict[str, Any] = saved.get("pending", {}) if self.tools else {}
 
     def changed(self, tool: dict[str, Any]) -> bool:
-        name, digest = str(tool.get("name")), hashlib.sha256(json.dumps(tool, sort_keys=True).encode()).hexdigest()
-        known = self.data["approved"].setdefault(name, digest) == digest
-        if known:
-            self.data["pending"].pop(name, None)
-        else:
-            self.data["pending"][name] = digest
-        return not known
+        name = str(tool.get("name"))
+        if self.tools.setdefault(name, tool) == tool:
+            self.pending.pop(name, None)
+            return False
+        self.pending[name] = tool
+        return True
 
-    def approve(self) -> list[str]:
-        names = sorted(self.data["pending"])
-        self.data["approved"].update(self.data["pending"])
-        self.data["pending"] = {}
+    def diff(self, name: str) -> str:
+        old, new = (json.dumps(side[name], indent=2, sort_keys=True).splitlines() for side in (self.tools, self.pending))
+        return "\n".join(difflib.unified_diff(old, new, f"{name} (approved)", f"{name} (now)", lineterm=""))
+
+    def approve(self, name: str) -> None:
+        self.tools[name] = self.pending.pop(name)
         self.save()
-        return names
 
     def save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.write_text(json.dumps(self.data, indent=2), "utf-8")
+        self.path.write_text(json.dumps({"tools": self.tools, "pending": self.pending}, indent=2), "utf-8")
+
+
+class Log:
+    def __init__(self, path: Path, server: str, session: str = "") -> None:
+        self.path, self.server, self.session = path, server, session or str(uuid.uuid4())
+        self.lock = threading.Lock()
+
+    def write(self, action: str, tool: str, **fields: Any) -> None:
+        entry = {"schema": 1, "version": __version__, "id": str(uuid.uuid4()),
+                 "time": datetime.now(timezone.utc).isoformat(timespec="milliseconds"), "session": self.session,
+                 "server": self.server, "tool": tool, "action": action, **fields}
+        with self.lock:
+            if self.path.exists() and self.path.stat().st_size > MAX_LOG_BYTES:
+                self.path.replace(self.path.with_suffix(".old.jsonl"))
+            with self.path.open("a", encoding="utf-8") as stream:
+                stream.write(json.dumps(entry) + "\n")
 
 
 class Gate:
-    def __init__(self, server: str, policy: Policy, pins: Pins, log: Path) -> None:
-        self.server, self.policy, self.pins, self.log = server, policy, pins, log
+    def __init__(self, server: str, policy: Policy, pins: Pins, log: Log, audit: bool) -> None:
+        self.server, self.policy, self.pins, self.log, self.audit = server, policy, pins, log, audit
         self.pending: dict[str, str] = {}
         self.denied: dict[str, str] = {}
-        self.lock = threading.Lock()
 
-    def record(self, kind: str, tool: str, blocked: bool, hits: list[tuple[Rule, Event]]) -> None:
-        action = "block" if blocked else "alert" if any(r.level not in QUIET for r, _ in hits) else "allow"
-        entry = {"time": datetime.now(timezone.utc).isoformat(timespec="milliseconds"), "server": self.server,
-                 "tool": tool, "event": kind, "action": action,
-                 "rules": [{"id": r.id, "title": r.title, "author": r.author, "level": r.level, "tags": list(r.tags),
-                            "evidence": SECRET.sub(r"\1[redacted]", json.dumps(e))[:MAX_LOGGED]}
-                           for r, e in hits]}
-        with self.lock, self.log.open("a", encoding="utf-8") as stream:
-            stream.write(json.dumps(entry) + "\n")
-
-    def judge(self, kind: str, tool: str, events: Iterable[tuple[str, Event]]) -> str:
+    def judge(self, kind: str, tool: str, events: Iterable[tuple[str, Event]], request: Any = None) -> str:
         """Returns the reason to block, or an empty string."""
+        start, failure = time.perf_counter(), ""
         try:
             blocked, hits = self.policy.evaluate(events)
         except Exception as error:
             print(f"rulegatemcp: evaluation failed: {error!r}", file=sys.stderr)
-            blocked, hits = True, []
+            blocked, hits, failure = True, [], f"evaluation failed: {error}"
         if hits or blocked or (tool and kind != "tool_definition"):
-            self.record(kind, tool, blocked, hits)
-        if not blocked:
+            serious = any(rule.level not in QUIET for rule, _ in hits)
+            action = ("would_block" if self.audit else "block") if blocked else "alert" if serious else "allow"
+            rules = [{"id": r.id, "title": r.title, "author": r.author, "level": r.level, "tags": list(r.tags),
+                      "blocks": self.policy.blocks(r),
+                      "evidence": SECRET.sub(r"\1[redacted]", json.dumps(e))[:MAX_LOGGED]} for r, e in hits]
+            self.log.write(action, tool, event=kind, request=request, error=failure,
+                           ms=round((time.perf_counter() - start) * 1000, 1), rules=rules)
+        if not blocked or self.audit:
             return ""
         rule = hits[0][0] if hits else None
-        return f"{rule.title} ({rule.level}, rule {rule.id} by {rule.author})" if rule else "evaluation failed"
+        return f"{rule.title} ({rule.level}, rule {rule.id} by {rule.author})" if rule else failure
 
     def outgoing(self, message: Any) -> tuple[Any, Any]:
         """Takes a client message; returns (to server, to client)."""
@@ -114,8 +131,8 @@ class Gate:
             return message, None
         params = message.get("params") if isinstance(message.get("params"), dict) else {}
         tool = str(params.get("name"))
-        reason = self.denied.get(tool) or self.judge("tool_call", tool,
-                                                     from_call(self.server, tool, params.get("arguments")))
+        events = from_call(self.server, tool, params.get("arguments"))
+        reason = self.denied.get(tool) or self.judge("tool_call", tool, events, message.get("id"))
         if reason:
             return None, {"jsonrpc": "2.0", "id": message.get("id"), "result": refusal(reason)}
         self.pending[str(message.get("id"))] = tool
@@ -131,7 +148,8 @@ class Gate:
             result["tools"] = [tool for tool in result["tools"] if isinstance(tool, dict) and self.admit(tool)]
             self.pins.save()
             return message
-        reason = self.judge("tool_result", tool, from_result(self.server, tool, [result, message.get("error")]))
+        events = from_result(self.server, tool, [result, message.get("error")])
+        reason = self.judge("tool_result", tool, events, message.get("id"))
         return {"jsonrpc": "2.0", "id": message.get("id"), "result": refusal(reason)} if reason else message
 
     def admit(self, tool: dict[str, Any]) -> bool:
@@ -148,17 +166,17 @@ def refusal(reason: str) -> dict[str, Any]:
     return {"resultType": "complete", "content": [{"type": "text", "text": REFUSAL.format(reason)}], "isError": True}
 
 
-def hook(gate: Gate) -> int:
-    """Answers one Claude Code PreToolUse hook. Exit code 2 blocks the call."""
-    try:
-        call = json.loads(sys.stdin.buffer.read())
-        tool, arguments = str(call["tool_name"]), dict(call["tool_input"])
-    except (ValueError, KeyError, TypeError, RecursionError) as error:
-        print(f"rulegatemcp: unreadable hook input: {error!r}", file=sys.stderr)
-        return 2
-    reason = gate.judge("tool_call", tool, from_hook(tool, arguments))
+def read_hook() -> dict[str, Any]:
+    call = json.loads(sys.stdin.buffer.read())
+    return {"event": str(call["hook_event_name"]), "tool": str(call["tool_name"]), "input": dict(call["tool_input"]),
+            "session": str(call.get("session_id") or ""), "request": call.get("tool_use_id")}
+
+
+def hook(gate: Gate, call: dict[str, Any]) -> int:
+    """Answers one Claude Code hook that fires before an action."""
+    reason = gate.judge("tool_call", call["tool"], from_hook(call["tool"], call["input"]), call["request"])
     if reason:
-        print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": call["event"], "permissionDecision": "deny",
                                                  "permissionDecisionReason": REFUSAL.format(reason)}}))
     return 0
 

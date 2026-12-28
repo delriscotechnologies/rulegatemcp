@@ -42,9 +42,9 @@ def _name(word: str) -> str:
     return re.split(r"[\\/]", word)[-1].lower().removesuffix(".exe")
 
 
-def _process(argv: list[str], parent: str = "") -> Event:
+def _process(argv: list[str], product: str, parent: str = "") -> Event:
     word = argv[0]
-    if PRODUCT == "windows":
+    if product == "windows":
         image = word if "\\" in word else f"C:\\Windows\\System32\\{word.removesuffix('.exe')}.exe"
     else:
         image = word if "/" in word else f"/usr/bin/{word}"
@@ -55,7 +55,7 @@ def _process(argv: list[str], parent: str = "") -> Event:
 def _registry(argv: list[str]) -> Iterator[tuple[str, Event]]:
     """Reads the registry change out of reg.exe, setx and the PowerShell cmdlets."""
     words = [word.strip("\"'") for word in argv]
-    name, image = _name(words[0]), _process(argv)["Image"]
+    name, image = _name(words[0]), _process(argv, "windows")["Image"]
     if name == "reg" and len(words) > 2 and words[1].lower() in ("add", "delete"):
         options = {word.lower(): value for word, value in zip(words[3:], [*words[4:], ""])}
         path, value, data, kind = words[2], options.get("/v"), options.get("/d", ""), options.get("/t", "")
@@ -107,15 +107,15 @@ def _resolve(text: str) -> str:
     return re.sub(r"(?<!\S)[012&]>(?!&)", ">", re.sub(r"(?<!\S)\d?>&\d", " ", resolved))
 
 
-def commands(text: str, depth: int = 0) -> Iterator[Event]:
+def commands(text: str, product: str, depth: int = 0) -> Iterator[Event]:
     """Yields the processes a shell would start for this text."""
-    shell = "powershell.exe" if PRODUCT == "windows" else "sh"
+    shell = "powershell.exe" if product == "windows" else "sh"
     if depth == 0:
-        yield _process([shell, "-c", text])
+        yield _process([shell, "-c", text], product)
     if depth >= MAX_DEPTH:
         return
-    text, parent = _resolve(text), _process([shell])["Image"]
-    lexer = shlex.shlex(text.replace("\n", " ; "), posix=PRODUCT != "windows", punctuation_chars=True)
+    text, parent = _resolve(text), _process([shell], product)["Image"]
+    lexer = shlex.shlex(text.replace("\n", " ; "), posix=product != "windows", punctuation_chars=True)
     lexer.commenters = ""
     lexer.wordchars += "\\:$%{}[]@,+!^"
     try:
@@ -130,35 +130,35 @@ def commands(text: str, depth: int = 0) -> Iterator[Event]:
         while argv and re.fullmatch(r"\w+=.*|\$|[{}!]|then|do|else", argv[0]):
             argv.pop(0)
         if argv:
-            yield from _expand(argv, parent, depth)
+            yield from _expand(argv, parent, product, depth)
         argv = []
     for inner in re.findall(r"\$\(([^()]+)\)|`([^`]+)`", text):
-        yield from commands("".join(inner), depth + 1)
+        yield from commands("".join(inner), product, depth + 1)
 
 
-def _expand(argv: list[str], parent: str, depth: int) -> Iterator[Event]:
+def _expand(argv: list[str], parent: str, product: str, depth: int) -> Iterator[Event]:
     for i, token in enumerate(argv[:-1]):
         if token.startswith(">"):
             yield {"TargetFilename": argv[i + 1], "Image": parent}
     argv = argv[:next((i for i, token in enumerate(argv) if token[0:1] in ("<", ">")), len(argv))]
     if not argv:
         return
-    yield _process(argv, parent)
+    yield _process(argv, product, parent)
     name = _name(argv[0])
     if name in SHELLS:
         for i, token in enumerate(argv[1:-1], 1):
             if re.fullmatch(r"-\w*c|/c|/k|-command", token, re.I):
-                yield from commands(" ".join(argv[i + 1:]).strip("\"'"), depth + 1)
+                yield from commands(" ".join(argv[i + 1:]).strip("\"'"), product, depth + 1)
                 break
     elif name in WRAPPERS:
         rest = 1
         while rest < len(argv) and re.match(r"-|\w+=|\d", argv[rest]):
             rest += 1
         if rest < len(argv) and depth < MAX_DEPTH:
-            yield from _expand(argv[rest:], parent, depth + 1)
+            yield from _expand(argv[rest:], parent, product, depth + 1)
 
 
-def from_call(server: str, tool: str, arguments: Any) -> Iterator[tuple[str, Event]]:
+def from_call(server: str, tool: str, arguments: Any, product: str = PRODUCT) -> Iterator[tuple[str, Event]]:
     leaves = list(strings(arguments))
     base = {"server": server, "tool": tool}
     yield "tool_call", {**base, "arguments": [value for _, value in leaves]}
@@ -168,13 +168,13 @@ def from_call(server: str, tool: str, arguments: Any) -> Iterator[tuple[str, Eve
         is_path = bool(PATH_KEY.search(key))
         if COMMAND_KEY.match(key) or (not named and COMMAND_TOOL.search(tool) and not is_path and key != "args"):
             extra = " ".join(shlex.quote(str(a)) for a in argv) if isinstance(argv, list) else ""
-            if PRODUCT == "windows":
+            if product == "windows":
                 yield "ps_script", {"ScriptBlockText": value}
-            for count, event in enumerate(commands(f"{value} {extra}".strip())):
+            for count, event in enumerate(commands(f"{value} {extra}".strip(), product)):
                 if count > MAX_PROCESSES:
                     raise ValueError("too many commands in one call")
                 yield ("file_event" if "TargetFilename" in event else "process_creation"), event
-                if PRODUCT != "windows":
+                if product != "windows":
                     yield from _auditd(event)
                 elif "CommandLine" in event:
                     yield from _registry(re.findall(r""""[^"]*"|'[^']*'|\S+""", event["CommandLine"]) or [""])
@@ -185,17 +185,14 @@ def from_call(server: str, tool: str, arguments: Any) -> Iterator[tuple[str, Eve
         yield "proxy", {**base, "c-uri": url, "cs-host": host or ""}
 
 
-def from_hook(tool: str, arguments: dict[str, Any]) -> Iterator[tuple[str, Event]]:
+def from_hook(tool: str, arguments: dict[str, Any], product: str = PRODUCT) -> Iterator[tuple[str, Event]]:
     """Reads a Claude Code tool call. File contents go to YARA only, so writing about an attack is not an attack."""
-    global PRODUCT
     if tool.startswith("mcp__"):
-        yield from from_call(*tool.split("__", 2)[1:], arguments)
+        yield from from_call(*tool.split("__", 2)[1:], arguments, product)
         return
     target = {key: arguments[key] for key in ("command", "file_path", "notebook_path", "url") if key in arguments}
-    host = PRODUCT
-    for PRODUCT in (host, "linux") if host == "windows" and tool != "PowerShell" else (host,):
-        yield from from_call("claude-code", tool, target)
-    PRODUCT = host
+    for syntax in (product, "linux") if product == "windows" and tool != "PowerShell" else (product,):
+        yield from from_call("claude-code", tool, target, syntax)
     contents = [str(arguments[key]) for key in ("content", "new_string", "new_source") if key in arguments]
     yield "content", {"arguments": contents}
 

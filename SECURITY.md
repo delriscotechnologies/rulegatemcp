@@ -12,7 +12,9 @@ A command that no rule matches is a detection gap, not a vulnerability. A call t
 
 - Messages are parsed once and re-serialized, so the server receives exactly what was checked.
 - If a check fails with an error, the call is blocked. For the Claude Code hook this also needs `"onFailure": "block"`.
+- If an included rule cannot be loaded, it refuses to start.
+- With `--audit` nothing is blocked, not even when a check fails.
 - Nothing is sent over the network, and rules are only read from local files.
-- `events.jsonl` can hold commands and paths. Known token formats are redacted; other sensitive text may remain.
+- `events.jsonl` can hold commands and paths. Known token formats are redacted; other sensitive text may remain. The file is moved to `events.old.jsonl` at 20 MB, which replaces the previous one.
 - The wrapped server runs with the same permissions as the client. rulegatemcp does not isolate it.
 - Rules block the usual ways to edit the settings of the agent and of rulegatemcp, but not every way. An agent that finds another one can disable the gate.
