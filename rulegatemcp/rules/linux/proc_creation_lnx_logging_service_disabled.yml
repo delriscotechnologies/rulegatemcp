@@ -1,0 +1,34 @@
+title: Logging Or Security Service Disabled Via CommandLine
+id: a1c1d68f-9e30-432d-adc6-d1807a328200
+status: experimental
+description: |
+    Detects system logging, auditing or endpoint protection being stopped or turned off.
+references:
+    - https://github.com/redcanaryco/atomic-red-team/blob/a0e3f9bc69fed2fd711bd1f1aa87a40c33482fe6/atomics/T1685/T1685.md
+    - https://github.com/redcanaryco/atomic-red-team/blob/a0e3f9bc69fed2fd711bd1f1aa87a40c33482fe6/atomics/T1685.004/T1685.004.md
+author: Cristian Del Risco
+date: 2026-12-28
+tags:
+    - attack.defense-impairment
+    - attack.t1685
+    - attack.t1685.004
+logsource:
+    category: process_creation
+    product: linux
+detection:
+    selection_service:
+        CommandLine|re: '\b(systemctl (--now )?(stop|disable|mask)( --now)?|service) (auditd|rsyslog|syslog|syslogd|syslog-ng|systemd-journald|falcon-sensor|mdatp|wazuh-agent|osqueryd)(\.service)?( stop)?\b'
+    selection_auditctl:
+        CommandLine|contains: 'auditctl -e 0'
+    selection_mdatp:
+        CommandLine|contains|all:
+            - 'mdatp config'
+            - 'disabled'
+    selection_selinux:
+        CommandLine|contains:
+            - 'setenforce 0'
+            - 'setenforce Permissive'
+    condition: 1 of selection_*
+falsepositives:
+    - Maintenance of the logging service
+level: high

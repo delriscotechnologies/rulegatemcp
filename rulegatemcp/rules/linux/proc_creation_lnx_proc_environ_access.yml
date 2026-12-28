@@ -1,0 +1,24 @@
+title: Environment Or Memory Of Another Process Read Via Procfs
+id: db915141-3d35-440e-82c8-405558d997f9
+status: experimental
+description: |
+    Detects command line tools reading the environment or memory of a process through "/proc", where secrets are often present.
+references:
+    - https://github.com/redcanaryco/atomic-red-team/blob/a0e3f9bc69fed2fd711bd1f1aa87a40c33482fe6/atomics/T1552.001/T1552.001.md
+    - https://github.com/redcanaryco/atomic-red-team/blob/a0e3f9bc69fed2fd711bd1f1aa87a40c33482fe6/atomics/T1003.007/T1003.007.md
+author: Cristian Del Risco
+date: 2026-12-28
+tags:
+    - attack.credential-access
+    - attack.t1552.001
+    - attack.t1003.007
+logsource:
+    category: process_creation
+    product: linux
+detection:
+    selection:
+        CommandLine|re: '/proc/(\d+|\$\{?\w+\}?|\*)/(environ|mem|maps)\b'
+    condition: selection
+falsepositives:
+    - Debugging and performance tools
+level: high

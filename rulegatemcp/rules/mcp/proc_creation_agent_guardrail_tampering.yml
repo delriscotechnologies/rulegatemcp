@@ -1,0 +1,24 @@
+title: Agent Guardrail Tampering Via CommandLine
+id: e70f0c01-70d9-4704-ae31-f4a45d33a396
+status: experimental
+description: Detects commands that change or delete the settings of the agent or of rulegatemcp, or that approve changed tools
+references:
+    - https://code.claude.com/docs/en/hooks
+author: Cristian Del Risco
+date: 2026-12-27
+tags:
+    - attack.defense-impairment
+    - attack.t1685
+logsource:
+    category: process_creation
+detection:
+    selection_change:
+        CommandLine|re|i:
+            - '\b(rm|mv|cp|ln|tee|unlink|truncate|del|sed -i|(remove|move|copy|rename)-item|(set|add|clear)-content|out-file)\b[^|;&]*\.(claude[/\\]settings|rulegatemcp)'
+            - '>\s*\S*\.(claude[/\\]settings|rulegatemcp)'
+    selection_approve:
+        CommandLine|contains: 'rulegatemcp approve'
+    condition: 1 of selection_*
+falsepositives:
+    - Asking the agent to edit its own settings
+level: high

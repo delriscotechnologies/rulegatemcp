@@ -1,0 +1,33 @@
+title: Shell History Disabled Or Emptied
+id: 8ccffb2a-efba-4b8d-8f58-80fed70fe683
+status: experimental
+description: |
+    Detects shell history being turned off, sent to "/dev/null" or emptied without deleting the file.
+references:
+    - https://github.com/redcanaryco/atomic-red-team/blob/a0e3f9bc69fed2fd711bd1f1aa87a40c33482fe6/atomics/T1690/T1690.md
+    - https://github.com/redcanaryco/atomic-red-team/blob/a0e3f9bc69fed2fd711bd1f1aa87a40c33482fe6/atomics/T1070.003/T1070.003.md
+author: Cristian Del Risco
+date: 2026-12-28
+tags:
+    - attack.defense-impairment
+    - attack.stealth
+    - attack.t1070.003
+logsource:
+    category: process_creation
+    product: linux
+detection:
+    selection_variable:
+        CommandLine|re:
+            - '\bHISTFILE=[''"]?/dev/null'
+            - '\bHIST(FILE)?SIZE=[''"]?0\b'
+            - '\bunset HISTFILE\b'
+            - '\bset \+o history\b'
+    selection_file:
+        CommandLine|re:
+            - '> ?(~|\$HOME|/root|/home/[^/ ]+)/\.(bash|zsh)_history'
+            - 'ln -\w+ /dev/null \S*\.(bash|zsh)_history'
+            - 'truncate -s ?0 \S*\.(bash|zsh)_history'
+    condition: 1 of selection_*
+falsepositives:
+    - Images and build scripts that keep secrets out of the history
+level: high

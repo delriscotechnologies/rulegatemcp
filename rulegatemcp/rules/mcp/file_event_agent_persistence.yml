@@ -1,0 +1,48 @@
+title: Agent Writing to Autostart or Agent Configuration File
+id: 357960d6-8f36-4866-9d39-99093e7d275a
+status: experimental
+description: Detects writes to files that run code later or change what an agent is allowed to do
+references:
+    - https://github.com/redcanaryco/atomic-red-team/blob/a0e3f9bc69fed2fd711bd1f1aa87a40c33482fe6/atomics/T1546.004/T1546.004.md
+author: Cristian Del Risco
+date: 2026-12-27
+tags:
+    - attack.persistence
+    - attack.privilege-escalation
+    - attack.t1546.004
+logsource:
+    category: file_event
+detection:
+    selection:
+        TargetFilename|contains:
+            - '/.ssh/authorized_keys'
+            - '/.git/hooks/'
+            - '\.git\hooks\'
+            - '/etc/cron'
+            - '/etc/init.d/'
+            - '/etc/rc.local'
+            - '/etc/systemd/system/'
+            - '/.config/systemd/user/'
+            - '/.rulegatemcp/'
+            - '\.rulegatemcp\'
+    selection_end:
+        TargetFilename|endswith:
+            - '/.bashrc'
+            - '/.bash_profile'
+            - '/.zshrc'
+            - '/.profile'
+            - '/.shrc'
+            - '/.mcp.json'
+            - '\.mcp.json'
+            - '/.claude/settings.json'
+            - '\.claude\settings.json'
+            - '/.claude/settings.local.json'
+            - '\.claude\settings.local.json'
+            - '/.cursor/mcp.json'
+            - '\.cursor\mcp.json'
+            - '/claude_desktop_config.json'
+            - '\claude_desktop_config.json'
+    condition: 1 of selection*
+falsepositives:
+    - Setting up a workstation with an agent
+level: high

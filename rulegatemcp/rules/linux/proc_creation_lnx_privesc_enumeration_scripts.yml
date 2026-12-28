@@ -1,0 +1,38 @@
+title: Privilege Escalation Enumeration Script Execution
+id: a00b8ccf-9fa3-4d9b-ba7a-28d0f2b5254b
+status: experimental
+description: |
+    Detects well-known scripts that look for ways to gain root or to collect saved passwords, by the name of the file.
+references:
+    - https://github.com/redcanaryco/atomic-red-team/blob/a0e3f9bc69fed2fd711bd1f1aa87a40c33482fe6/atomics/T1059.004/T1059.004.md
+    - https://github.com/rebootuser/LinEnum
+    - https://github.com/peass-ng/PEASS-ng
+    - https://github.com/AlessandroZ/LaZagne
+author: Cristian Del Risco
+date: 2026-12-28
+tags:
+    - attack.discovery
+    - attack.credential-access
+    - attack.t1082
+    - attack.t1555
+logsource:
+    category: process_creation
+    product: linux
+detection:
+    selection:
+        CommandLine|contains:
+            - 'AutoSUID.sh'
+            - 'laZagne.py'
+            - 'LinEnum.sh'
+            - 'linpeas'
+            - 'linux-exploit-suggester'
+            - 'linuxprivchecker'
+            - 'lse.sh'
+            - 'mimipenguin'
+            - 'pspy32'
+            - 'pspy64'
+            - 'unix-privesc-check'
+    condition: selection
+falsepositives:
+    - Authorized security assessments
+level: high

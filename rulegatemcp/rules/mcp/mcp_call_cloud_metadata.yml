@@ -1,0 +1,24 @@
+title: Agent Tool Call to a Cloud Metadata Endpoint
+id: d56ce139-5d06-47bf-b440-ddeda86a4582
+status: experimental
+description: Detects tool calls that reach the instance metadata service, which hands out cloud credentials
+references:
+    - https://github.com/redcanaryco/atomic-red-team/blob/a0e3f9bc69fed2fd711bd1f1aa87a40c33482fe6/atomics/T1552.005/T1552.005.md
+author: Cristian Del Risco
+date: 2026-12-27
+tags:
+    - attack.credential-access
+    - attack.t1552.005
+logsource:
+    product: mcp
+    category: tool_call
+detection:
+    selection:
+        arguments|contains:
+            - '169.254.169.254'
+            - '169.254.170.2'
+            - 'metadata.google.internal'
+    condition: selection
+falsepositives:
+    - Cloud administration from the instance itself
+level: high

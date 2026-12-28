@@ -1,0 +1,34 @@
+title: Shell Spawned Via Editor Or Package Tool
+id: 91147140-2513-453b-99fb-c2bd923f3a06
+status: experimental
+description: |
+    Detects programs that are not shells being used to start one, a way to escape restricted environments.
+references:
+    - https://github.com/redcanaryco/atomic-red-team/blob/a0e3f9bc69fed2fd711bd1f1aa87a40c33482fe6/atomics/T1059.004/T1059.004.md
+    - https://gtfobins.org/
+author: Cristian Del Risco
+date: 2026-12-28
+tags:
+    - attack.execution
+    - attack.t1059.004
+logsource:
+    category: process_creation
+    product: linux
+detection:
+    selection_emacs:
+        Image|endswith: '/emacs'
+        CommandLine|contains: '(term '
+    selection_busybox:
+        Image|endswith: '/busybox'
+        CommandLine|endswith:
+            - ' sh'
+            - ' ash'
+            - ' sh &'
+    selection_cpan:
+        CommandLine|contains|all:
+            - 'cpan'
+            - '! exec'
+    condition: 1 of selection_*
+falsepositives:
+    - Containers that use BusyBox as their shell
+level: medium

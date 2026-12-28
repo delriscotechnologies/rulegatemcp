@@ -1,0 +1,21 @@
+title: MCP Tool Definition Changed After First Use
+id: 94e21669-19d9-42e6-bb97-45903e8cac48
+status: experimental
+description: Detects a tool whose name, description or schema differs from the one seen first, as in a rug pull
+references:
+    - https://invariantlabs.ai/blog/mcp-security-notification-tool-poisoning-attacks
+author: Cristian Del Risco
+date: 2026-12-27
+tags:
+    - attack.initial-access
+    - attack.t1195.002
+logsource:
+    product: mcp
+    category: tool_definition
+detection:
+    selection:
+        changed: 'true'
+    condition: selection
+falsepositives:
+    - Legitimate server updates. Review the change, then approve it
+level: critical

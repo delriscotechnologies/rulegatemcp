@@ -1,0 +1,53 @@
+"""Scans file contents and results with YARA rules."""
+from __future__ import annotations
+
+import base64
+import re
+from pathlib import Path
+from typing import Iterator
+
+import yara_x
+
+from .sigma import Event, Rule
+
+BLOB = re.compile(r"[A-Za-z0-9+/\s]{64,}={0,2}\s*")
+GLOBALS = ("filename", "filepath", "extension", "filetype", "owner")
+DEFAULT_SCORE, HIGH_SCORE = 75, 75
+
+
+class Yara:
+    def __init__(self, builtin: Path, paths: list[Path], exclude: set[str]) -> None:
+        compiler, self.skipped, self.exclude = yara_x.Compiler(relaxed_re_syntax=True), 0, exclude
+        for name in GLOBALS:
+            compiler.define_global(name, "")
+        self.always = set(re.findall(r"^rule (\w+)", (builtin / "signature_base.yar").read_text("utf-8"), re.M))
+        for space, roots in (("builtin", [builtin]), ("extra", paths)):
+            compiler.new_namespace(space)
+            for path in sorted(f for p in roots for f in (p.rglob("*.yar*") if p.is_dir() else [p])):
+                try:
+                    compiler.add_source(path.read_text(encoding="utf-8", errors="replace"))
+                except yara_x.CompileError:
+                    self.skipped += 1
+        self.rules = compiler.build()
+        self.count = sum(1 for _ in self.rules)
+
+    def scan(self, event: Event) -> Iterator[tuple[Rule, str]]:
+        for text in event.get("arguments") or event.get("result") or ():
+            for data in self._views(text):
+                for match in self.rules.scan(data).matching_rules:
+                    meta = dict(match.metadata)
+                    score = meta.get("score", DEFAULT_SCORE)
+                    serious = match.identifier in self.always or isinstance(score, int) and score >= HIGH_SCORE
+                    level = "high" if serious else "medium"
+                    if match.identifier not in self.exclude:
+                        yield (Rule(match.identifier, str(meta.get("description") or match.identifier), level, (),
+                                    "yara", lambda _: True, str(meta.get("author", ""))), f"{len(data)} bytes")
+
+    @staticmethod
+    def _views(text: str) -> Iterator[bytes]:
+        yield text.encode("utf-8", "replace")
+        if BLOB.fullmatch(text):
+            try:
+                yield base64.b64decode(text)
+            except ValueError:
+                pass

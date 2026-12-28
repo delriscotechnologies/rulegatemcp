@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "rulegatemcp"
+version = "0.1.0"
+description = "Sigma and YARA rules as a gate for AI agents."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.11"
+dependencies = ["PyYAML>=6", "yara-x>=1.0"]
+
+[project.scripts]
+rulegatemcp = "rulegatemcp.cli:main"
+
+[tool.setuptools]
+packages = ["rulegatemcp"]
+
+[tool.setuptools.package-data]
+rulegatemcp = ["rules/*/*.yml", "rules/yara/*.yar"]

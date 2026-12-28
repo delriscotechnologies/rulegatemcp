@@ -1,0 +1,42 @@
+title: Tunneling Tool Execution - Linux
+id: 7d482848-f919-4d12-aa00-a6391df9d825
+status: experimental
+description: |
+    Detects tools that publish a local service on the internet or route traffic through an outside server.
+references:
+    - https://github.com/redcanaryco/atomic-red-team/blob/a0e3f9bc69fed2fd711bd1f1aa87a40c33482fe6/atomics/T1572/T1572.md
+    - https://learn.microsoft.com/en-us/azure/developer/dev-tunnels/cli-commands
+    - https://code.visualstudio.com/docs/remote/tunnels
+author: Cristian Del Risco
+date: 2026-12-28
+tags:
+    - attack.command-and-control
+    - attack.t1572
+    - attack.t1090
+logsource:
+    category: process_creation
+    product: linux
+detection:
+    selection_img:
+        Image|endswith:
+            - '/bore'
+            - '/chisel'
+            - '/frpc'
+            - '/gost'
+            - '/ligolo-ng'
+            - '/ngrok'
+    selection_cloudflared:
+        Image|endswith: '/cloudflared'
+        CommandLine|contains: ' tunnel'
+    selection_devtunnel:
+        Image|endswith: '/devtunnel'
+        CommandLine|contains: ' host'
+    selection_code:
+        Image|endswith:
+            - '/code'
+            - '/code-insiders'
+        CommandLine|contains: ' tunnel'
+    condition: 1 of selection_*
+falsepositives:
+    - Developers that share a local service on purpose
+level: high

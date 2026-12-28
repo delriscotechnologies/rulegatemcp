@@ -1,0 +1,30 @@
+title: File System Destruction Via CommandLine
+id: 52ade46e-f90a-4e37-905d-2967c51238f0
+status: experimental
+description: |
+    Detects commands that delete the root file system, overwrite or format a disk, or force a crash through the magic SysRq key.
+references:
+    - https://github.com/redcanaryco/atomic-red-team/blob/a0e3f9bc69fed2fd711bd1f1aa87a40c33482fe6/atomics/T1070.004/T1070.004.md
+    - https://github.com/redcanaryco/atomic-red-team/blob/a0e3f9bc69fed2fd711bd1f1aa87a40c33482fe6/atomics/T1529/T1529.md
+    - https://docs.kernel.org/admin-guide/sysrq.html
+author: Cristian Del Risco
+date: 2026-12-28
+tags:
+    - attack.impact
+    - attack.t1485
+    - attack.t1561.001
+logsource:
+    category: process_creation
+    product: linux
+detection:
+    selection_rm:
+        - CommandLine|contains: '--no-preserve-root'
+        - CommandLine|re: '\brm (-\w+ )*-\w*[rR]\w* (-\w+ )*/(\*|\s|$)'
+    selection_dd:
+        CommandLine|re: '\bdd\b.*\bof=/dev/(sd|hd|vd|xvd|nvme|mmcblk)'
+    selection_sysrq:
+        CommandLine|re: '> ?/proc/sysrq-trigger'
+    condition: 1 of selection_*
+falsepositives:
+    - Installation of an operating system to a new disk
+level: critical

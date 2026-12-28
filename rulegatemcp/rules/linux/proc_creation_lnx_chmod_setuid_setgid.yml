@@ -1,0 +1,28 @@
+title: Setuid Or Setgid Bit Set Via Chmod
+id: 2c5b9617-7afe-4ab1-a431-4ba85a6c4aee
+status: experimental
+description: |
+    Detects "chmod" setting the setuid or setgid bit, which lets a program run with the rights of its owner.
+references:
+    - https://github.com/redcanaryco/atomic-red-team/blob/a0e3f9bc69fed2fd711bd1f1aa87a40c33482fe6/atomics/T1548.001/T1548.001.md
+    - https://gtfobins.org/
+author: Cristian Del Risco
+date: 2026-12-28
+tags:
+    - attack.privilege-escalation
+    - attack.persistence
+    - attack.t1548.001
+logsource:
+    category: process_creation
+    product: linux
+detection:
+    selection:
+        Image|endswith: '/chmod'
+        CommandLine|re:
+            - '\s[ugao]*\+[rwxXt]*s'
+            - '\s0?[2467][0-7]{3}\s'
+    condition: selection
+falsepositives:
+    - Installation of packages that ship setuid programs
+    - Shared folders that use the setgid bit
+level: medium

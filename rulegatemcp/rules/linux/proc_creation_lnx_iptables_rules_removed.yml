@@ -1,0 +1,34 @@
+title: Firewall Rules Removed Via Iptables
+id: 5b99bad8-9bc9-41b1-96ef-05dca4f1573e
+status: experimental
+description: |
+    Detects firewall rules being flushed or deleted, or the default policy being set to accept, with iptables or nftables.
+references:
+    - https://github.com/redcanaryco/atomic-red-team/blob/a0e3f9bc69fed2fd711bd1f1aa87a40c33482fe6/atomics/T1686/T1686.md
+author: Cristian Del Risco
+date: 2026-12-28
+tags:
+    - attack.defense-impairment
+    - attack.t1686
+logsource:
+    category: process_creation
+    product: linux
+detection:
+    selection_iptables_img:
+        Image|endswith:
+            - '/ip6tables'
+            - '/iptables'
+    selection_iptables_cli:
+        - CommandLine|re: '\s(-F|--flush|-X|-D|--delete)(\s|$)'
+        - CommandLine|contains:
+              - '-P INPUT ACCEPT'
+              - '-P OUTPUT ACCEPT'
+              - '-P FORWARD ACCEPT'
+    selection_nft:
+        Image|endswith: '/nft'
+        CommandLine|contains: 'flush ruleset'
+    condition: all of selection_iptables_* or selection_nft
+falsepositives:
+    - Firewall changes by an administrator
+    - Container or VPN software that manages its own rules
+level: medium

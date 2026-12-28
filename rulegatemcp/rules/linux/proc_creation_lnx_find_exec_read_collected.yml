@@ -1,0 +1,38 @@
+title: File Contents Collected Via Find And Shell
+id: 6d56155e-c372-414a-b24e-142cf7c66df5
+status: experimental
+description: |
+    Detects "find" searching the whole file system and passing each match to a shell that prints the file, a pattern used to collect secrets in bulk.
+references:
+    - https://github.com/redcanaryco/atomic-red-team/blob/a0e3f9bc69fed2fd711bd1f1aa87a40c33482fe6/atomics/T1552.001/T1552.001.md
+author: Cristian Del Risco
+date: 2026-12-28
+tags:
+    - attack.credential-access
+    - attack.collection
+    - attack.t1552.001
+    - attack.t1005
+logsource:
+    category: process_creation
+    product: linux
+detection:
+    selection_img:
+        Image|endswith: '/find'
+    selection_exec:
+        CommandLine|contains:
+            - ' -exec sh -c '
+            - ' -exec bash -c '
+            - ' -exec /bin/sh -c '
+            - ' -exec /bin/bash -c '
+    selection_read:
+        CommandLine|contains: 'cat '
+    selection_scope:
+        CommandLine|contains:
+            - 'find / '
+            - 'find /etc'
+            - 'find /home'
+            - 'find /root'
+    condition: all of selection_*
+falsepositives:
+    - Administration scripts that print many configuration files
+level: high

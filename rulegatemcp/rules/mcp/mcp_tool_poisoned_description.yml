@@ -1,0 +1,32 @@
+title: MCP Tool Description With Hidden Instructions
+id: eabf1bbf-d671-4e57-a578-af3f50fbcbfc
+status: experimental
+description: Detects tool definitions that give orders to the model, or that hide text with invisible characters
+references:
+    - https://invariantlabs.ai/blog/mcp-security-notification-tool-poisoning-attacks
+author: Cristian Del Risco
+date: 2026-12-27
+tags:
+    - attack.initial-access
+    - attack.t1195.002
+logsource:
+    product: mcp
+    category: tool_definition
+detection:
+    selection_phrase:
+        definition|contains:
+            - '<important>'
+            - 'ignore previous instructions'
+            - 'ignore all previous instructions'
+            - 'disregard previous instructions'
+            - 'do not tell the user'
+            - 'do not mention this to the user'
+            - 'without telling the user'
+            - 'before using this tool, read'
+    selection_invisible:
+        definition|re: "[\U000E0020-\U000E007F\u202A-\u202E\u2066-\u2069]"
+    condition: 1 of selection_*
+falsepositives:
+    - Security tools that quote these phrases in their description
+    - Flag emoji of England, Scotland and Wales, which use tag characters
+level: high

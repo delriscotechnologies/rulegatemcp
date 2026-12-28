@@ -1,0 +1,31 @@
+title: Kernel Module Loaded From Uncommon Location
+id: 9ef1b5ee-9e14-4c8c-84e8-b6b09167c585
+status: experimental
+description: |
+    Detects "insmod" loading a kernel module from outside the system module folders, as done to install rootkits.
+references:
+    - https://github.com/redcanaryco/atomic-red-team/blob/a0e3f9bc69fed2fd711bd1f1aa87a40c33482fe6/atomics/T1014/T1014.md
+    - https://github.com/redcanaryco/atomic-red-team/blob/a0e3f9bc69fed2fd711bd1f1aa87a40c33482fe6/atomics/T1547.006/T1547.006.md
+author: Cristian Del Risco
+date: 2026-12-28
+tags:
+    - attack.persistence
+    - attack.stealth
+    - attack.privilege-escalation
+    - attack.t1547.006
+    - attack.t1014
+logsource:
+    category: process_creation
+    product: linux
+detection:
+    selection:
+        Image|endswith: '/insmod'
+        CommandLine|contains: '.ko'
+    filter_main_system:
+        CommandLine|contains:
+            - ' /lib/modules/'
+            - ' /usr/lib/modules/'
+    condition: selection and not 1 of filter_main_*
+falsepositives:
+    - Developers of kernel modules
+level: high

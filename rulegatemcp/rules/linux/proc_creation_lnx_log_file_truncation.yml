@@ -1,0 +1,29 @@
+title: Log File Truncated Via CommandLine
+id: 24c2fe96-e886-42d4-b7e8-00356bd0d716
+status: experimental
+description: |
+    Detects log files being emptied with "truncate" or with a shell redirection, which leaves the file in place but removes the evidence.
+references:
+    - https://github.com/redcanaryco/atomic-red-team/blob/a0e3f9bc69fed2fd711bd1f1aa87a40c33482fe6/atomics/T1685.006/T1685.006.md
+author: Cristian Del Risco
+date: 2026-12-28
+tags:
+    - attack.defense-impairment
+    - attack.t1685.006
+logsource:
+    category: process_creation
+    product: linux
+detection:
+    selection_truncate:
+        Image|endswith: '/truncate'
+        CommandLine|contains:
+            - '/var/log/'
+            - '/var/spool/mail/'
+    selection_redirect:
+        CommandLine|re:
+            - '(cat|cp) /dev/(null|zero) ?>? ?/var/(log|spool/mail)/'
+            - '(echo|printf|:|true)( -n)?( ?0| ?""| ?'''')? ?> ?/var/(log|spool/mail)/'
+    condition: 1 of selection_*
+falsepositives:
+    - Administrators that free disk space by hand
+level: high
