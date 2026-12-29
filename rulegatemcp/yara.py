@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+import itertools
 import re
 from pathlib import Path
 from typing import Iterator
@@ -10,7 +11,8 @@ import yara_x
 
 from .sigma import Event, Rule
 
-BLOB = re.compile(r"[A-Za-z0-9+/\s]{64,}={0,2}\s*")
+BLOB = re.compile(r"(?:[A-Za-z0-9+/]{40,}\r?\n)+[A-Za-z0-9+/]{2,}={0,2}|[A-Za-z0-9+/]{64,}={0,2}")
+MAX_BLOBS = 8
 GLOBALS = ("filename", "filepath", "extension", "filetype", "owner")
 DEFAULT_SCORE, HIGH_SCORE = 75, 75
 
@@ -46,8 +48,11 @@ class Yara:
     @staticmethod
     def _views(text: str) -> Iterator[bytes]:
         yield text.encode("utf-8", "replace")
-        if BLOB.fullmatch(text):
+        for match in itertools.islice(BLOB.finditer(text), MAX_BLOBS):
+            compact = re.sub(r"\s+", "", match.group(0))
+            if len(compact) % 4 == 1:
+                continue
             try:
-                yield base64.b64decode(text)
+                yield base64.b64decode(compact + "=" * (-len(compact) % 4), validate=True)
             except ValueError:
                 pass
