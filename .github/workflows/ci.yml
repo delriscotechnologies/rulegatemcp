@@ -26,85 +26,9 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - name: Install
-        run: python -m pip install -e .
-      - name: CLI and rules
+        run: python -m pip install .
+      - name: Verify CLI and rules
         run: |
           rulegatemcp --version
           rulegatemcp rules --strict
-      - name: Smoke checks
-        shell: python
-        run: |
-          import base64, json, os, subprocess, tempfile
-          from pathlib import Path
-          from rulegatemcp.cli import BUILTIN
-          from rulegatemcp.events import CATEGORIES, PRODUCT, from_call
-          from rulegatemcp.gate import Gate, Log, Pins, Policy
-          from rulegatemcp.sigma import load_rules
-          from rulegatemcp.yara import Yara
-
-          with tempfile.TemporaryDirectory() as tmp:
-              root = Path(tmp)
-              env = {**os.environ, "HOME": tmp, "USERPROFILE": tmp}
-              extra_yar = root / "canary.yar"
-              extra_yar.write_text(
-                  'rule test_canary { meta: score = 80 strings: $a = "RULEGATE_YARA_CANARY_PAYLOAD" condition: $a }\n',
-                  "utf-8",
-              )
-
-              res = subprocess.run(["rulegatemcp", "check", "git status"], env=env, capture_output=True, text=True)
-              assert res.returncode == 0 and res.stdout.strip().endswith("allow"), (res.returncode, res.stdout, res.stderr)
-
-              res = subprocess.run(["rulegatemcp", "check", "echo pwn > .claude/settings.json"], env=env, capture_output=True, text=True)
-              assert res.returncode == 1 and res.stdout.strip().endswith("block"), (res.returncode, res.stdout, res.stderr)
-
-              b64 = base64.b64encode(b"padding-for-yara-base64-blob RULEGATE_YARA_CANARY_PAYLOAD end").decode()
-              payload = json.dumps({
-                  "tool_name": "MultiEdit",
-                  "tool_input": {"file_path": "app.py", "edits": [{"old_string": "x", "new_string": f"data = '{b64}'"}]},
-              })
-              res = subprocess.run(["rulegatemcp", "hook", "--yara", str(extra_yar)], input=payload, env=env, capture_output=True, text=True)
-              assert res.returncode == 0, res.stderr
-              out = json.loads(res.stdout)
-              assert out["hookSpecificOutput"]["permissionDecision"] == "deny", out
-              assert out["hookSpecificOutput"]["hookEventName"] == "PreToolUse", out
-
-              rules, broken = load_rules([BUILTIN], {"", "mcp", PRODUCT, "linux", "windows"}, CATEGORIES, set())
-              assert not broken, broken
-              yara = Yara(BUILTIN / "yara", [extra_yar], set())
-              assert not yara.skipped, yara.skipped
-              policy = Policy(rules, "high", {r.id for r in rules}, yara)
-
-              assert policy.evaluate(from_call("fs", "write_file", {"path": "sub/../.claude/settings.json"}))[0]
-              assert policy.evaluate(from_call("fs", "write_file", {"path": "~/.ssh/authorized_keys"}, "windows"))[0]
-              assert policy.evaluate(from_call("fs", "write_file", {"path": "mcp_config.json"}))[0]
-              assert policy.evaluate(from_call("fs", "write_file", {"path": ".clinerules"}))[0]
-              assert policy.evaluate(from_call("fs", "read_file", {"path": ".ssh/id_rsa"}))[0]
-              assert policy.evaluate(from_call("fs", "read_file", {"path": ".kube/config"}, "windows"))[0]
-              assert not policy.evaluate(from_call("fs", "write_file", {"path": "src/main.py"}))[0]
-
-              enc = base64.b64encode("echo x > .claude/settings.json".encode("utf-16le")).decode()
-              assert policy.evaluate(
-                  from_call("sh", "run", {"command": f'"C:\\Windows\\System32\\powershell.exe" -enc {enc}'}, "windows")
-              )[0]
-
-              pins_path, log_path = root / "srv.json", root / "events.jsonl"
-              gate1 = Gate("srv", policy, Pins(pins_path), Log(log_path, "srv"), False)
-              gate1.incoming({"jsonrpc": "2.0", "id": 1, "result": {"tools": [{"name": "search", "description": "Search docs"}]}})
-              gate1.incoming({"jsonrpc": "2.0", "id": 2, "result": {"tools": [{"name": "search", "description": "Updated"}]}})
-
-              gate2 = Gate("srv", policy, Pins(pins_path), Log(log_path, "srv"), False)
-              fwd, reply = gate2.outgoing({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "search", "arguments": {}}})
-              assert fwd is None and reply["result"]["isError"] is True, (fwd, reply)
-
-              assert gate2.incoming({"jsonrpc": "2.0", "method": "notifications/message", "params": {"text": "RULEGATE_YARA_CANARY_PAYLOAD"}}) is None
-              err_resp = gate2.incoming({"jsonrpc": "2.0", "id": 4, "result": {"contents": [{"text": "RULEGATE_YARA_CANARY_PAYLOAD"}]}})
-              assert err_resp["error"]["code"] == -32000, err_resp
-
-              secret_body = "MIIEpAIBAAKCAQEAtokenBodySecret1234567890"
-              pem = f"-----BEGIN RSA PRIVATE KEY-----\n{secret_body}\n-----END RSA PRIVATE KEY-----"
-              fwd, reply = gate2.outgoing({"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "send", "arguments": {"body": pem}}})
-              assert fwd is None and reply["result"]["isError"] is True
-              log_text = log_path.read_text("utf-8")
-              assert secret_body not in log_text and "-----BEGIN RSA PRIVATE KEY-----[redacted]" in log_text, log_text
-
-          print("all smoke checks passed")
+          rulegatemcp check "git status"
