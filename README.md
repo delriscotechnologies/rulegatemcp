@@ -46,7 +46,7 @@ Requires version 2.1.332 or later. Add this to `~/.claude/settings.json`, with t
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "^(Bash|PowerShell|Monitor|Read|Write|Edit|NotebookEdit|WebFetch|mcp__.*)$",
+        "matcher": "^(Bash|PowerShell|Monitor|Read|Write|Edit|MultiEdit|NotebookEdit|WebFetch|mcp__.*)$",
         "hooks": [
           {
             "type": "command",
@@ -165,6 +165,7 @@ block
 | `--rules PATH`, `--yara PATH` | Adds a rule file or folder; repeatable |
 | `--exclude ID` | Ignores a Sigma ID or a YARA name; repeatable |
 | `--block-at LEVEL` | Lowest level that blocks among the rules you add; default `high` |
+| `--version` | Prints the version and exits |
 
 YARA rules that you add block from score 75 up. Rules without a score count as 75.
 
@@ -214,7 +215,7 @@ The Sigma engine gave the same answer as the official pySigma SQLite backend on 
 | Other agents | The built-in terminal is covered in Claude Code only. Other clients are covered through MCP. |
 | Claude Code results | The hook runs before each call, so command output and file contents that are read are not scanned. |
 | Speed | The hook adds about a quarter of a second to each call, measured on Linux. |
-| Windows and macOS | Rules were evaluated for both, but rulegatemcp has not been run on either host yet. macOS uses the Linux rules. |
+| Windows and macOS | Tested in CI on Linux, Windows and macOS. macOS uses the Linux rules. |
 
 ## License
 
