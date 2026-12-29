@@ -75,6 +75,9 @@ jobs:
               policy = Policy(rules, "high", {r.id for r in rules}, yara)
 
               assert policy.evaluate(from_call("fs", "write_file", {"path": "sub/../.claude/settings.json"}))[0]
+              assert policy.evaluate(from_call("fs", "write_file", {"path": "~/.ssh/authorized_keys"}, "windows"))[0]
+              assert policy.evaluate(from_call("fs", "write_file", {"path": "mcp_config.json"}))[0]
+              assert policy.evaluate(from_call("fs", "write_file", {"path": ".clinerules"}))[0]
               assert policy.evaluate(from_call("fs", "read_file", {"path": ".ssh/id_rsa"}))[0]
               assert policy.evaluate(from_call("fs", "read_file", {"path": ".kube/config"}, "windows"))[0]
               assert not policy.evaluate(from_call("fs", "write_file", {"path": "src/main.py"}))[0]

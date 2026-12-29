@@ -16,6 +16,7 @@ detection:
     selection:
         TargetFilename|contains:
             - '/.ssh/authorized_keys'
+            - '\.ssh\authorized_keys'
             - '/.git/hooks/'
             - '\.git\hooks\'
             - '/etc/cron'
@@ -42,6 +43,14 @@ detection:
             - '\.cursor\mcp.json'
             - '/claude_desktop_config.json'
             - '\claude_desktop_config.json'
+            - '/mcp_config.json'
+            - '\mcp_config.json'
+            - '/.gemini/settings.json'
+            - '\.gemini\settings.json'
+            - '/.windsurfrules'
+            - '\.windsurfrules'
+            - '/.clinerules'
+            - '\.clinerules'
     condition: 1 of selection*
 falsepositives:
     - Setting up a workstation with an agent
