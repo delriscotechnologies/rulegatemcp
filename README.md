@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/rulegatemcp-logo.jpg" alt="rulegatemcp" width="420">
+  <img src="assets/rulegatemcp-logo.jpg" alt="rulegatemcp" width="480">
 </p>
 
 <p align="center">Sigma and YARA rules as a gate for AI agents.</p>
