@@ -9,7 +9,7 @@ import re
 import shlex
 import sys
 from typing import Any, Iterator
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from .sigma import Event
 
@@ -25,7 +25,7 @@ WRAPPERS = {"sudo", "env", "nohup", "xargs", "time", "nice", "timeout", "doas", 
 COMMAND_KEY = re.compile(r"^(command|cmd|commandline|command_line|script|shell|code|bash)$", re.I)
 COMMAND_TOOL = re.compile(r"(^|[_\-.])(exec|execute|run|shell|bash|terminal|command|cmd|powershell|process)([_\-.]|$)", re.I)
 READ_TOOL = re.compile(r"^(read|get|list|search|stat|view|find|tree|cat|directory|show)", re.I)
-PATH_KEY = re.compile(r"(^|_)(path|file|filename|filepath|destination|target)$", re.I)
+PATH_KEY = re.compile(r"(^|_)(path|file|filename|filepath|destination|target|uri)$", re.I)
 URL = re.compile(r"https?://[^\s\"'<>|;)]+", re.I)
 
 
@@ -48,6 +48,16 @@ def _name(word: str) -> str:
 
 def _filepath(raw: str, product: str) -> str:
     clean = raw.strip().strip("\"'")
+    if clean.lower().startswith("file://"):
+        parsed = urlsplit(clean)
+        path = unquote(parsed.path)
+        if parsed.netloc == "~":
+            path = "~" + path
+        elif parsed.netloc and parsed.netloc.lower() != "localhost":
+            path = f"//{parsed.netloc}{path}"
+        if re.match(r"^/[a-zA-Z]:", path):
+            path = path[1:]
+        clean = path
     if not clean or "://" in clean:
         return clean
     if product == PRODUCT:
@@ -212,6 +222,10 @@ def _expand(argv: list[str], parent: str, product: str, depth: int) -> Iterator[
             yield from _expand(argv[rest:], parent, product, depth + 1)
 
 
+def _strip_ps_backticks(text: str) -> str:
+    return re.sub(r"`(?=[A-Za-z])", "", text)
+
+
 def from_call(server: str, tool: str, arguments: Any, product: str = PRODUCT) -> Iterator[tuple[str, Event]]:
     leaves = list(strings(arguments))
     base = {"server": server, "tool": tool}
@@ -228,19 +242,27 @@ def from_call(server: str, tool: str, arguments: Any, product: str = PRODUCT) ->
         is_path = bool(PATH_KEY.search(key))
         if COMMAND_KEY.match(key) or (not named and COMMAND_TOOL.search(tool) and not is_path and key != "args"):
             extra = " ".join(shlex.quote(str(a)) for a in argv) if isinstance(argv, list) else ""
+            variants = [value]
             if product == "windows":
                 yield "ps_script", {"ScriptBlockText": value}
-            for count, event in enumerate(commands(f"{value} {extra}".strip(), product)):
-                if count > MAX_PROCESSES:
-                    raise ValueError("too many commands in one call")
-                yield ("file_event" if "TargetFilename" in event else "process_creation"), event
-                if product != "windows":
-                    yield from _auditd(event)
-                elif "CommandLine" in event:
-                    words = re.findall(r""""[^"]*"|'[^']*'|\S+""", event["CommandLine"]) or [""]
-                    yield from _registry(words)
-                    if decoded := _ps_encoded(words):
-                        yield "ps_script", {"ScriptBlockText": decoded}
+                deobf = _strip_ps_backticks(value)
+                if deobf != value:
+                    yield "ps_script", {"ScriptBlockText": deobf}
+                    variants.append(deobf)
+            count = 0
+            for variant in variants:
+                for event in commands(f"{variant} {extra}".strip(), product):
+                    count += 1
+                    if count > MAX_PROCESSES:
+                        raise ValueError("too many commands in one call")
+                    yield ("file_event" if "TargetFilename" in event else "process_creation"), event
+                    if product != "windows":
+                        yield from _auditd(event)
+                    elif "CommandLine" in event:
+                        words = re.findall(r""""[^"]*"|'[^']*'|\S+""", event["CommandLine"]) or [""]
+                        yield from _registry(words)
+                        if decoded := _ps_encoded(words):
+                            yield "ps_script", {"ScriptBlockText": decoded}
         elif is_path and not READ_TOOL.match(tool):
             yield "file_event", {**base, "TargetFilename": _filepath(value, product)}
     for url in {url for _, value in leaves for url in URL.findall(value)}:

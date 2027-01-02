@@ -15,6 +15,8 @@ import yaml
 LEVELS = ("informational", "low", "medium", "high", "critical")
 MODIFIERS = {"contains", "startswith", "endswith", "all", "re", "i", "m", "s", "cased", "exists",
              "windash", "wide", "utf16le", "base64", "base64offset"}
+MAX_REGEX_LEN = 2000
+MAX_REGEX_INPUT = 65_536
 Event = dict[str, Any]
 Test = Callable[[Event], bool]
 
@@ -62,9 +64,12 @@ def _compile_value(value: Any, mods: set[str]) -> Callable[[list[str]], bool]:
         return lambda found: not found
     flags = 0 if "cased" in mods else re.I
     if "re" in mods:
+        raw_re = str(value)
+        if len(raw_re) > MAX_REGEX_LEN:
+            raise ValueError(f"regex exceeds {MAX_REGEX_LEN} characters")
         flags = sum(flag for name, flag in (("i", re.I), ("m", re.M), ("s", re.S)) if name in mods)
-        search = re.compile(str(value), flags).search
-        return lambda found: any(map(search, found))
+        search = re.compile(raw_re, flags).search
+        return lambda found: any(search(item[:MAX_REGEX_INPUT]) for item in found)
     texts = _encode(str(value), mods)
     if "windash" in mods:
         texts += [re.sub(r"(^|\s)[-/](?=\w)", lambda m, d=dash: m[1] + d, t) for t in texts for dash in "-/–—―"]

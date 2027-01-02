@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import difflib
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -10,9 +11,15 @@ import sys
 import threading
 import time
 import uuid
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Iterable, Iterator
+
+try:
+    import msvcrt
+except ImportError:
+    import fcntl
 
 from . import __version__
 from .events import from_call, from_definition, from_hook, from_result
@@ -26,6 +33,7 @@ SECRET = re.compile(
 QUIET = LEVELS[:2]
 MAX_LOGGED = 500
 MAX_LOG_BYTES = 20_000_000
+MAX_LINE_BYTES = 10_485_760
 REFUSAL = "Blocked by rulegatemcp: {}. Tell the user; do not look for a way around it."
 
 
@@ -80,13 +88,34 @@ class Pins:
         old, new = (json.dumps(side[name], indent=2, sort_keys=True).splitlines() for side in (self.tools, self.pending))
         return "\n".join(difflib.unified_diff(old, new, f"{name} (approved)", f"{name} (now)", lineterm=""))
 
+    @contextmanager
+    def exclusive(self) -> Iterator[None]:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        lock_path = self.path.with_name(self.path.name + ".lock")
+        with lock_path.open("a+b") as handle:
+            handle.seek(0)
+            if os.name == "nt":
+                msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+            else:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                handle.seek(0)
+                if os.name == "nt":
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+                else:
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
     def approve(self, name: str) -> None:
-        self.tools[name] = self.pending.pop(name)
-        self.save()
+        with self.exclusive():
+            self.load()
+            self.tools[name] = self.pending.pop(name)
+            self.save()
 
     def save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_suffix(".tmp")
+        tmp = self.path.with_name(f"{self.path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
         tmp.write_text(json.dumps({"tools": self.tools, "pending": self.pending}, indent=2), "utf-8")
         tmp.replace(self.path)
 
@@ -110,7 +139,7 @@ class Log:
 class Gate:
     def __init__(self, server: str, policy: Policy, pins: Pins, log: Log, audit: bool) -> None:
         self.server, self.policy, self.pins, self.log, self.audit = server, policy, pins, log, audit
-        self.pending: dict[tuple[str, Any], str] = {}
+        self.pending: dict[tuple[str, Any], tuple[str, str]] = {}
         self.denied: dict[str, str] = {}
         self.lock = threading.RLock()
 
@@ -138,28 +167,49 @@ class Gate:
 
     def outgoing(self, message: Any) -> tuple[Any, Any]:
         """Takes a client message; returns (to server, to client)."""
-        if not isinstance(message, dict) or message.get("method") != "tools/call":
+        if not isinstance(message, dict):
+            return message, None
+        method = message.get("method")
+        if method not in ("tools/call", "resources/read", "prompts/get"):
             return message, None
         params = message.get("params") if isinstance(message.get("params"), dict) else {}
-        tool = str(params.get("name"))
-        with self.lock:
-            reason = self.denied.get(tool)
-            pending_def = None if reason else self.pins.pending.get(tool)
-        if pending_def is not None:
-            reason = self.judge("tool_definition", tool, from_definition(self.server, pending_def, True),
-                                message.get("id"))
-            if reason:
-                with self.lock:
-                    self.denied[tool] = reason
-        if not reason:
-            events = from_call(self.server, tool, params.get("arguments"))
-            reason = self.judge("tool_call", tool, events, message.get("id"))
-        if reason:
-            return None, {"jsonrpc": "2.0", "id": message.get("id"), "result": refusal(reason)}
         key = _req_key(message.get("id"))
+        if method == "tools/call":
+            tool = str(params.get("name"))
+            with self.lock:
+                reason = self.denied.get(tool)
+                pending_def = None if reason else self.pins.pending.get(tool)
+            if pending_def is not None:
+                reason = self.judge("tool_definition", tool, from_definition(self.server, pending_def, True),
+                                    message.get("id"))
+                if reason:
+                    with self.lock:
+                        self.denied[tool] = reason
+            if not reason:
+                events = from_call(self.server, tool, params.get("arguments"))
+                reason = self.judge("tool_call", tool, events, message.get("id"))
+            if reason:
+                return None, {"jsonrpc": "2.0", "id": message.get("id"), "result": refusal(reason)}
+            if key is not None:
+                with self.lock:
+                    self.pending[key] = ("tools/call", tool)
+            return message, None
+        if method == "resources/read":
+            uri = str(params.get("uri") or "")
+            label = f"resources/read:{uri}" if uri else "resources/read"
+            reason = self.judge("tool_call", "read_resource", from_call(self.server, "read_resource", params),
+                                message.get("id"))
+        else:
+            name = str(params.get("name") or "")
+            label = f"prompts/get:{name}" if name else "prompts/get"
+            tool_name = f"get_prompt_{name or 'prompt'}"
+            reason = self.judge("tool_call", tool_name, from_call(self.server, tool_name, params), message.get("id"))
+        if reason:
+            return None, {"jsonrpc": "2.0", "id": message.get("id"),
+                          "error": {"code": -32000, "message": REFUSAL.format(reason)}}
         if key is not None:
             with self.lock:
-                self.pending[key] = tool
+                self.pending[key] = (method, label)
         return message, None
 
     def incoming(self, message: Any) -> Any:
@@ -178,19 +228,29 @@ class Gate:
             return message
         key = _req_key(message.get("id"))
         with self.lock:
-            tool = self.pending.pop(key, "") if key is not None else ""
+            req_method, tool = self.pending.pop(key, ("", "")) if key is not None else ("", "")
         result = message.get("result")
-        if not tool and isinstance(result, dict) and isinstance(result.get("tools"), list):
-            with self.lock:
-                self.pins.load()
-                result["tools"] = [t for t in result["tools"] if isinstance(t, dict) and self.admit(t)]
-                self.pins.save()
-            return message
-        events = from_result(self.server, tool, [result, message.get("error")])
+        if not tool and isinstance(result, dict):
+            if isinstance(result.get("tools"), list):
+                with self.lock, self.pins.exclusive():
+                    self.pins.load()
+                    result["tools"] = [t for t in result["tools"] if isinstance(t, dict) and self.admit(t)]
+                    self.pins.save()
+                return message
+            if isinstance(result.get("prompts"), list):
+                result["prompts"] = [
+                    p for p in result["prompts"]
+                    if isinstance(p, dict)
+                    and not self.judge("tool_definition", str(p.get("name")), from_definition(self.server, p, False))
+                ]
+                return message
+        events = list(from_result(self.server, tool, [result, message.get("error")]))
+        if req_method == "prompts/get" and result is not None:
+            events.extend(from_definition(self.server, {"name": tool, "result": result}, False))
         reason = self.judge("tool_result", tool, events, message.get("id"))
         if not reason:
             return message
-        if tool:
+        if req_method == "tools/call":
             return {"jsonrpc": "2.0", "id": message.get("id"), "result": refusal(reason)}
         return {"jsonrpc": "2.0", "id": message.get("id"), "error": {"code": -32000, "message": REFUSAL.format(reason)}}
 
@@ -209,8 +269,26 @@ def refusal(reason: str) -> dict[str, Any]:
     return {"resultType": "complete", "content": [{"type": "text", "text": REFUSAL.format(reason)}], "isError": True}
 
 
+def _iter_bounded_lines(stream: Any, limit: int = MAX_LINE_BYTES) -> Iterator[bytes]:
+    while True:
+        chunk = stream.readline(limit + 1)
+        if not chunk:
+            return
+        if len(chunk) > limit and not chunk.endswith(b"\n"):
+            while True:
+                extra = stream.readline(65536)
+                if not extra or extra.endswith(b"\n"):
+                    break
+            print(f"rulegatemcp: dropped an oversized line (>{limit} bytes)", file=sys.stderr)
+            continue
+        yield chunk
+
+
 def read_hook() -> dict[str, Any]:
-    call = json.loads(sys.stdin.buffer.read())
+    raw = sys.stdin.buffer.read(MAX_LINE_BYTES + 1)
+    if len(raw) > MAX_LINE_BYTES:
+        raise ValueError(f"hook input exceeds {MAX_LINE_BYTES} bytes")
+    call = json.loads(raw)
     return {"event": str(call.get("hook_event_name") or "PreToolUse"), "tool": str(call["tool_name"]),
             "input": dict(call["tool_input"]), "session": str(call.get("session_id") or ""),
             "request": call.get("tool_use_id")}
@@ -247,7 +325,7 @@ def run(gate: Gate, command: list[str]) -> int:
 
     def client_to_server() -> None:
         try:
-            for line in sys.stdin.buffer:
+            for line in _iter_bounded_lines(sys.stdin.buffer):
                 for message in parse(line):
                     forward, reply = gate.outgoing(message)
                     send(child.stdin, forward)
@@ -258,7 +336,7 @@ def run(gate: Gate, command: list[str]) -> int:
 
     threading.Thread(target=client_to_server, daemon=True).start()
     try:
-        for line in child.stdout:
+        for line in _iter_bounded_lines(child.stdout):
             for message in parse(line):
                 send(sys.stdout.buffer, gate.incoming(message))
         return child.wait()
